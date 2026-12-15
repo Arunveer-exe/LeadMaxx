@@ -1,0 +1,509 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ==========================================
+// A. AUTHENTICATION & RBAC
+// ==========================================
+
+model User {
+  id           String    @id @default(uuid()) @db.Uuid
+  email        String    @unique @db.VarChar(255)
+  passwordHash String    @map("password_hash")
+  fullName     String    @map("full_name") @db.VarChar(150)
+  title        String?   @db.VarChar(120)
+  isActive     Boolean   @default(true) @map("is_active")
+  lastLoginAt  DateTime? @map("last_login_at") @db.Timestamptz
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt    DateTime  @updatedAt @map("updated_at") @db.Timestamptz
+  deletedAt    DateTime? @map("deleted_at") @db.Timestamptz
+
+  userRoles              UserRole[]
+  assignedLeads          Lead[]                 @relation("LeadAssignee")
+  leadAssignments        LeadAssignment[]       @relation("AssignmentSalesperson")
+  assignmentsMade        LeadAssignment[]       @relation("AssignmentActor")
+  ownedDeals             Deal[]
+  salesActivities        SalesActivity[]
+  importJobs             ImportJob[]
+  attributionRuns        AttributionRun[]
+  createdAgents          Agent[]
+  triggeredCrmSyncs      CrmSyncLog[]
+  createdScoringConfigs  ScoringConfiguration[]
+
+  @@index([isActive], map: "idx_users_active")
+  @@map("users")
+}
+
+model Role {
+  id          String   @id @default(uuid()) @db.Uuid
+  name        String   @unique @db.VarChar(50)
+  description String?
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  userRoles UserRole[]
+
+  @@map("roles")
+}
+
+model UserRole {
+  id         String   @id @default(uuid()) @db.Uuid
+  userId     String   @map("user_id") @db.Uuid
+  roleId     String   @map("role_id") @db.Uuid
+  assignedAt DateTime @default(now()) @map("assigned_at") @db.Timestamptz
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role Role @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, roleId], map: "uq_user_roles_user_role")
+  @@index([userId], map: "idx_user_roles_user_id")
+  @@index([roleId], map: "idx_user_roles_role_id")
+  @@map("user_roles")
+}
+
+// ==========================================
+// B. MARKETING CHANNELS, CAMPAIGNS & SPEND
+// ==========================================
+
+model Channel {
+  id               String   @id @default(uuid()) @db.Uuid
+  code             String   @unique @db.VarChar(50)
+  name             String   @db.VarChar(100)
+  classification   String   @db.VarChar(10)
+  connectorType    String   @default("CSV_IMPORT") @map("connector_type") @db.VarChar(50)
+  baseQualityScore Int      @default(10) @map("base_quality_score")
+  isActive         Boolean  @default(true) @map("is_active")
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt        DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  campaigns          Campaign[]
+  originalLeads      Lead[]              @relation("LeadOriginalChannel")
+  interactions       LeadInteraction[]
+  attributionResults AttributionResult[]
+
+  @@map("channels")
+}
+
+model Campaign {
+  id                 String    @id @default(uuid()) @db.Uuid
+  externalCampaignId String?   @unique @map("external_campaign_id") @db.VarChar(120)
+  channelId          String    @map("channel_id") @db.Uuid
+  name               String    @db.VarChar(200)
+  objective          String?   @db.VarChar(100)
+  funnelFocus        String    @default("TOFU") @map("funnel_focus") @db.VarChar(10)
+  targetIndustry     String?   @map("target_industry") @db.VarChar(100)
+  status             String    @default("ACTIVE") @db.VarChar(30)
+  plannedBudget      Decimal   @default(0) @map("planned_budget") @db.Decimal(14, 2)
+  currency           String    @default("INR") @db.VarChar(3)
+  startDate          DateTime  @map("start_date") @db.Date
+  endDate            DateTime? @map("end_date") @db.Date
+  isSynthetic        Boolean   @default(false) @map("is_synthetic")
+  metadata           Json?     @db.JsonB
+  createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt          DateTime  @updatedAt @map("updated_at") @db.Timestamptz
+  deletedAt          DateTime? @map("deleted_at") @db.Timestamptz
+
+  channel            Channel             @relation(fields: [channelId], references: [id])
+  spends             CampaignSpend[]
+  originalLeads      Lead[]              @relation("LeadOriginalCampaign")
+  interactions       LeadInteraction[]
+  attributionResults AttributionResult[]
+
+  @@index([channelId], map: "idx_campaigns_channel_id")
+  @@index([status], map: "idx_campaigns_status")
+  @@index([startDate, endDate], map: "idx_campaigns_dates")
+  @@map("campaigns")
+}
+
+model CampaignSpend {
+  id          String   @id @default(uuid()) @db.Uuid
+  campaignId  String   @map("campaign_id") @db.Uuid
+  spendMonth  DateTime @map("spend_month") @db.Date
+  amount      Decimal  @db.Decimal(14, 2)
+  currency    String   @default("INR") @db.VarChar(3)
+  impressions Int      @default(0)
+  clicks      Int      @default(0)
+  spendType   String   @default("MEDIA") @map("spend_type") @db.VarChar(30)
+  notes       String?
+  importJobId String?  @map("import_job_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  campaign  Campaign   @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  importJob ImportJob? @relation(fields: [importJobId], references: [id])
+
+  @@unique([campaignId, spendMonth, spendType], map: "uq_campaign_spend_month_type")
+  @@index([spendMonth], map: "idx_campaign_spends_month")
+  @@index([campaignId], map: "idx_campaign_spends_campaign")
+  @@map("campaign_spends")
+}
+
+// ==========================================
+// C. DATA INGESTION & UNIFIED LEADS
+// ==========================================
+
+model ImportJob {
+  id            String    @id @default(uuid()) @db.Uuid
+  uploadedBy    String    @map("uploaded_by") @db.Uuid
+  importType    String    @map("import_type") @db.VarChar(40)
+  fileName      String    @map("file_name") @db.VarChar(255)
+  fileFormat    String    @map("file_format") @db.VarChar(10)
+  status        String    @db.VarChar(30)
+  totalRows     Int       @default(0) @map("total_rows")
+  insertedRows  Int       @default(0) @map("inserted_rows")
+  updatedRows   Int       @default(0) @map("updated_rows")
+  duplicateRows Int       @default(0) @map("duplicate_rows")
+  failedRows    Int       @default(0) @map("failed_rows")
+  errorReport   Json?     @map("error_report") @db.JsonB
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz
+  completedAt   DateTime? @map("completed_at") @db.Timestamptz
+
+  uploader     User              @relation(fields: [uploadedBy], references: [id])
+  interactions LeadInteraction[]
+  spends       CampaignSpend[]
+
+  @@index([uploadedBy], map: "idx_import_jobs_uploaded_by")
+  @@index([createdAt], map: "idx_import_jobs_created_at")
+  @@map("import_jobs")
+}
+
+model Lead {
+  id                    String    @id @default(uuid()) @db.Uuid
+  fullName              String    @map("full_name") @db.VarChar(150)
+  email                 String?   @db.VarChar(255)
+  emailNormalized       String?   @unique(map: "uq_leads_email_normalized") @map("email_normalized") @db.VarChar(255)
+  phone                 String?   @db.VarChar(50)
+  phoneNormalized       String?   @map("phone_normalized") @db.VarChar(30)
+  companyName           String    @map("company_name") @db.VarChar(200)
+  industry              String    @db.VarChar(100)
+  companySize           String?   @map("company_size") @db.VarChar(50)
+  employeeCount         Int?      @map("employee_count")
+  jobDesignation        String?   @map("job_designation") @db.VarChar(120)
+  originalChannelId     String    @map("original_channel_id") @db.Uuid
+  originalCampaignId    String?   @map("original_campaign_id") @db.Uuid
+  channelType           String    @default("BTL") @map("channel_type") @db.VarChar(10)
+  funnelStage           String    @default("TOFU") @map("funnel_stage") @db.VarChar(10)
+  leadStatus            String    @default("NEW") @map("lead_status") @db.VarChar(30)
+  leadScore             Int       @default(0) @map("lead_score")
+  scoreTier             String    @default("LOW") @map("score_tier") @db.VarChar(20)
+  scoreExplanation      String?   @map("score_explanation")
+  scoreBreakdown        Json?     @map("score_breakdown") @db.JsonB
+  enrichmentData        Json?     @map("enrichment_data") @db.JsonB
+  assignedSalespersonId String?   @map("assigned_salesperson_id") @db.Uuid
+  externalCrmId         String?   @map("external_crm_id") @db.VarChar(120)
+  isSynthetic           Boolean   @default(false) @map("is_synthetic")
+  createdAt             DateTime  @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt             DateTime  @updatedAt @map("updated_at") @db.Timestamptz
+  deletedAt             DateTime? @map("deleted_at") @db.Timestamptz
+
+  originalChannel     Channel             @relation("LeadOriginalChannel", fields: [originalChannelId], references: [id])
+  originalCampaign    Campaign?           @relation("LeadOriginalCampaign", fields: [originalCampaignId], references: [id])
+  assignedSalesperson User?               @relation("LeadAssignee", fields: [assignedSalespersonId], references: [id])
+  interactions        LeadInteraction[]
+  assignments         LeadAssignment[]
+  deals               Deal[]
+  salesActivities     SalesActivity[]
+  attributionResults  AttributionResult[]
+  crmSyncLogs         CrmSyncLog[]
+
+  @@index([phoneNormalized], map: "idx_leads_phone_normalized")
+  @@index([channelType], map: "idx_leads_channel_type")
+  @@index([industry], map: "idx_leads_industry")
+  @@index([funnelStage, leadStatus], map: "idx_leads_funnel_status")
+  @@index([leadScore], map: "idx_leads_score")
+  @@index([assignedSalespersonId], map: "idx_leads_assigned_rep")
+  @@index([originalCampaignId], map: "idx_leads_orig_campaign")
+  @@map("leads")
+}
+
+model LeadInteraction {
+  id                 String   @id @default(uuid()) @db.Uuid
+  leadId             String   @map("lead_id") @db.Uuid
+  channelId          String   @map("channel_id") @db.Uuid
+  campaignId         String?  @map("campaign_id") @db.Uuid
+  channelType        String   @map("channel_type") @db.VarChar(10)
+  interactionType    String   @map("interaction_type") @db.VarChar(50)
+  funnelStageAtTouch String   @default("TOFU") @map("funnel_stage_at_touch") @db.VarChar(10)
+  utmSource          String?  @map("utm_source") @db.VarChar(100)
+  utmMedium          String?  @map("utm_medium") @db.VarChar(100)
+  utmCampaign        String?  @map("utm_campaign") @db.VarChar(150)
+  engagementPoints   Int      @default(5) @map("engagement_points")
+  occurredAt         DateTime @map("occurred_at") @db.Timestamptz
+  idempotencyKey     String?  @unique @map("idempotency_key") @db.VarChar(128)
+  importJobId        String?  @map("import_job_id") @db.Uuid
+  metadata           Json?    @db.JsonB
+  createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  lead               Lead                @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  channel            Channel             @relation(fields: [channelId], references: [id])
+  campaign           Campaign?           @relation(fields: [campaignId], references: [id])
+  importJob          ImportJob?          @relation(fields: [importJobId], references: [id])
+  attributionResults AttributionResult[]
+
+  @@index([leadId, occurredAt], map: "idx_interactions_lead_occurred")
+  @@index([campaignId], map: "idx_interactions_campaign")
+  @@index([channelId], map: "idx_interactions_channel")
+  @@index([channelType], map: "idx_interactions_channel_type")
+  @@map("lead_interactions")
+}
+
+model LeadAssignment {
+  id            String    @id @default(uuid()) @db.Uuid
+  leadId        String    @map("lead_id") @db.Uuid
+  salespersonId String    @map("salesperson_id") @db.Uuid
+  assignedBy    String?   @map("assigned_by") @db.Uuid
+  reason        String?   @db.VarChar(200)
+  assignedAt    DateTime  @default(now()) @map("assigned_at") @db.Timestamptz
+  unassignedAt  DateTime? @map("unassigned_at") @db.Timestamptz
+
+  lead        Lead  @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  salesperson User  @relation("AssignmentSalesperson", fields: [salespersonId], references: [id])
+  assigner    User? @relation("AssignmentActor", fields: [assignedBy], references: [id])
+
+  @@index([leadId], map: "idx_assignments_lead")
+  @@index([salespersonId], map: "idx_assignments_salesperson")
+  @@map("lead_assignments")
+}
+
+// ==========================================
+// D. SALES PIPELINE & ACTIVITIES
+// ==========================================
+
+model Deal {
+  id                String    @id @default(uuid()) @db.Uuid
+  leadId            String    @map("lead_id") @db.Uuid
+  ownerId           String    @map("owner_id") @db.Uuid
+  dealName          String    @map("deal_name") @db.VarChar(200)
+  serviceOffering   String    @map("service_offering") @db.VarChar(120)
+  stage             String    @db.VarChar(30)
+  pipelineValue     Decimal   @map("pipeline_value") @db.Decimal(14, 2)
+  wonValue          Decimal   @default(0) @map("won_value") @db.Decimal(14, 2)
+  currency          String    @default("INR") @db.VarChar(3)
+  expectedCloseDate DateTime? @map("expected_close_date") @db.Date
+  closedAt          DateTime? @map("closed_at") @db.Timestamptz
+  lossReason        String?   @map("loss_reason") @db.VarChar(200)
+  externalCrmDealId String?   @map("external_crm_deal_id") @db.VarChar(120)
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt         DateTime  @updatedAt @map("updated_at") @db.Timestamptz
+  deletedAt         DateTime? @map("deleted_at") @db.Timestamptz
+
+  lead               Lead                @relation(fields: [leadId], references: [id])
+  owner              User                @relation(fields: [ownerId], references: [id])
+  salesActivities    SalesActivity[]
+  attributionResults AttributionResult[]
+  crmSyncLogs        CrmSyncLog[]
+
+  @@index([leadId], map: "idx_deals_lead_id")
+  @@index([ownerId], map: "idx_deals_owner_id")
+  @@index([stage], map: "idx_deals_stage")
+  @@index([closedAt], map: "idx_deals_closed_at")
+  @@map("deals")
+}
+
+model SalesActivity {
+  id           String   @id @default(uuid()) @db.Uuid
+  leadId       String   @map("lead_id") @db.Uuid
+  dealId       String?  @map("deal_id") @db.Uuid
+  userId       String   @map("user_id") @db.Uuid
+  activityType String   @map("activity_type") @db.VarChar(40)
+  outcome      String?  @db.VarChar(100)
+  notes        String?
+  occurredAt   DateTime @default(now()) @map("occurred_at") @db.Timestamptz
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  lead Lead  @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  deal Deal? @relation(fields: [dealId], references: [id], onDelete: SetNull)
+  user User  @relation(fields: [userId], references: [id])
+
+  @@index([leadId], map: "idx_sales_activities_lead")
+  @@index([dealId], map: "idx_sales_activities_deal")
+  @@index([userId, activityType], map: "idx_sales_activities_user_type")
+  @@map("sales_activities")
+}
+
+// ==========================================
+// E. REPRODUCIBLE ATTRIBUTION
+// ==========================================
+
+model AttributionRun {
+  id              String   @id @default(uuid()) @db.Uuid
+  model           String   @db.VarChar(30)
+  periodStart     DateTime @map("period_start") @db.Date
+  periodEnd       DateTime @map("period_end") @db.Date
+  triggeredBy     String?  @map("triggered_by") @db.Uuid
+  totalWonRevenue Decimal  @default(0) @map("total_won_revenue") @db.Decimal(14, 2)
+  notes           String?
+  computedAt      DateTime @default(now()) @map("computed_at") @db.Timestamptz
+
+  triggerer User?               @relation(fields: [triggeredBy], references: [id])
+  results   AttributionResult[]
+
+  @@index([model, periodStart, periodEnd], map: "idx_attr_runs_model_period")
+  @@map("attribution_runs")
+}
+
+model AttributionResult {
+  id                String   @id @default(uuid()) @db.Uuid
+  runId             String   @map("run_id") @db.Uuid
+  dealId            String   @map("deal_id") @db.Uuid
+  leadId            String   @map("lead_id") @db.Uuid
+  interactionId     String?  @map("interaction_id") @db.Uuid
+  channelId         String   @map("channel_id") @db.Uuid
+  campaignId        String?  @map("campaign_id") @db.Uuid
+  creditWeight      Decimal  @map("credit_weight") @db.Decimal(8, 4)
+  attributedPipeline Decimal @map("attributed_pipeline") @db.Decimal(14, 2)
+  attributedRevenue Decimal  @map("attributed_revenue") @db.Decimal(14, 2)
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  run         AttributionRun   @relation(fields: [runId], references: [id], onDelete: Cascade)
+  deal        Deal             @relation(fields: [dealId], references: [id], onDelete: Cascade)
+  lead        Lead             @relation(fields: [leadId], references: [id])
+  interaction LeadInteraction? @relation(fields: [interactionId], references: [id])
+  channel     Channel          @relation(fields: [channelId], references: [id])
+  campaign    Campaign?        @relation(fields: [campaignId], references: [id])
+
+  @@index([runId], map: "idx_attr_results_run")
+  @@index([channelId], map: "idx_attr_results_channel")
+  @@index([campaignId], map: "idx_attr_results_campaign")
+  @@index([dealId], map: "idx_attr_results_deal")
+  @@map("attribution_results")
+}
+
+// ==========================================
+// F. AI AGENT IDENTITY, SECURITY & AUDITING
+// ==========================================
+
+model Agent {
+  id               String    @id @default(uuid()) @db.Uuid
+  name             String    @unique @db.VarChar(100)
+  description      String?
+  apiKeyPrefix     String    @map("api_key_prefix") @db.VarChar(16)
+  apiKeyHash       String    @unique @map("api_key_hash")
+  rateLimitPerMin  Int       @default(60) @map("rate_limit_per_min")
+  isActive         Boolean   @default(true) @map("is_active")
+  revokedAt        DateTime? @map("revoked_at") @db.Timestamptz
+  createdBy        String    @map("created_by") @db.Uuid
+  lastUsedAt       DateTime? @map("last_used_at") @db.Timestamptz
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt        DateTime  @updatedAt @map("updated_at") @db.Timestamptz
+
+  creator     User              @relation(fields: [createdBy], references: [id])
+  permissions AgentPermission[]
+  auditLogs   AgentAuditLog[]
+  crmSyncLogs CrmSyncLog[]
+
+  @@map("agents")
+}
+
+model AgentPermission {
+  id        String   @id @default(uuid()) @db.Uuid
+  agentId   String   @map("agent_id") @db.Uuid
+  scope     String   @db.VarChar(60)
+  grantedAt DateTime @default(now()) @map("granted_at") @db.Timestamptz
+
+  agent Agent @relation(fields: [agentId], references: [id], onDelete: Cascade)
+
+  @@unique([agentId, scope], map: "uq_agent_scope")
+  @@map("agent_permissions")
+}
+
+model AgentAuditLog {
+  id             String   @id @default(uuid()) @db.Uuid
+  agentId        String?  @map("agent_id") @db.Uuid
+  transport      String   @db.VarChar(20)
+  action         String   @db.VarChar(120)
+  requestSummary Json?    @map("request_summary") @db.JsonB
+  responseStatus Int      @map("response_status")
+  wasAuthorized  Boolean  @map("was_authorized")
+  latencyMs      Int?     @map("latency_ms")
+  ipAddress      String?  @map("ip_address") @db.VarChar(45)
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  agent Agent? @relation(fields: [agentId], references: [id], onDelete: SetNull)
+
+  @@index([agentId, createdAt], map: "idx_agent_audit_agent_time")
+  @@index([wasAuthorized], map: "idx_agent_audit_auth")
+  @@map("agent_audit_logs")
+}
+
+// ==========================================
+// G. CRM INTEGRATION & SELF-LEARNING
+// ==========================================
+
+model CrmConnection {
+  id             String    @id @default(uuid()) @db.Uuid
+  provider       String    @unique @db.VarChar(30)
+  displayName    String    @map("display_name") @db.VarChar(100)
+  isSimulated    Boolean   @default(true) @map("is_simulated")
+  status         String    @default("CONNECTED") @db.VarChar(30)
+  configMetadata Json?     @map("config_metadata") @db.JsonB
+  lastSyncAt     DateTime? @map("last_sync_at") @db.Timestamptz
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt      DateTime  @updatedAt @map("updated_at") @db.Timestamptz
+
+  syncLogs CrmSyncLog[]
+
+  @@map("crm_connections")
+}
+
+model CrmSyncLog {
+  id                 String   @id @default(uuid()) @db.Uuid
+  crmConnectionId    String   @map("crm_connection_id") @db.Uuid
+  leadId             String?  @map("lead_id") @db.Uuid
+  dealId             String?  @map("deal_id") @db.Uuid
+  direction          String   @db.VarChar(20)
+  entityType         String   @map("entity_type") @db.VarChar(30)
+  status             String   @db.VarChar(30)
+  externalRecordId   String?  @map("external_record_id") @db.VarChar(120)
+  payloadSnapshot    Json?    @map("payload_snapshot") @db.JsonB
+  errorMessage       String?  @map("error_message")
+  triggeredByUserId  String?  @map("triggered_by_user_id") @db.Uuid
+  triggeredByAgentId String?  @map("triggered_by_agent_id") @db.Uuid
+  syncedAt           DateTime @default(now()) @map("synced_at") @db.Timestamptz
+
+  crmConnection CrmConnection @relation(fields: [crmConnectionId], references: [id])
+  lead          Lead?         @relation(fields: [leadId], references: [id])
+  deal          Deal?         @relation(fields: [dealId], references: [id])
+  user          User?         @relation(fields: [triggeredByUserId], references: [id])
+  agent         Agent?        @relation(fields: [triggeredByAgentId], references: [id])
+
+  @@index([leadId], map: "idx_crm_sync_lead")
+  @@index([crmConnectionId, syncedAt], map: "idx_crm_sync_conn_time")
+  @@map("crm_sync_logs")
+}
+
+model ScoringConfiguration {
+  id        String   @id @default(uuid()) @db.Uuid
+  version   Int      @unique
+  isActive  Boolean  @default(false) @map("is_active")
+  weights   Json     @db.JsonB
+  rationale String
+  createdBy String?  @map("created_by") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  creator         User?            @relation(fields: [createdBy], references: [id])
+  learningRecords LearningRecord[]
+
+  @@map("scoring_configurations")
+}
+
+model LearningRecord {
+  id                     String   @id @default(uuid()) @db.Uuid
+  scoringConfigId        String?  @map("scoring_config_id") @db.Uuid
+  analyzedDealsCount     Int      @map("analyzed_deals_count")
+  wonDealsCount          Int      @map("won_deals_count")
+  lostDealsCount         Int      @map("lost_deals_count")
+  findings               Json     @db.JsonB
+  recommendedAdjustments Json     @map("recommended_adjustments") @db.JsonB
+  applied                Boolean  @default(false)
+  skillMarkdownPath      String   @default("docs/skill.md") @map("skill_markdown_path") @db.VarChar(255)
+  createdAt              DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  scoringConfig ScoringConfiguration? @relation(fields: [scoringConfigId], references: [id])
+
+  @@map("learning_records")
+}
